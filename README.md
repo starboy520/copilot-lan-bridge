@@ -24,7 +24,7 @@ model_catalog_url = "http://192.168.1.20:18787/v1/codex/models"
 wire_api = "responses"
 ```
 
-Remove any top-level `model_catalog_json` override and restart Codex. The URL uses the same Bridge API key as other endpoints. No export command, shell hook, or timer is needed on clients. New models are discovered when Codex fetches the catalog; an already-open menu is subject to Codex's own refresh and caching behavior. This has been verified with Codex CLI 0.169.1.
+Remove any top-level `model_catalog_json` override and restart Codex. The URL uses the same Bridge API key as other endpoints. No export command, shell hook, or timer is needed on clients. New models are discovered when Codex fetches the catalog; an already-open menu is subject to Codex's own refresh and caching behavior (in VS Code, run `Developer: Reload Window` if a newly added model is not shown yet, or select it directly with `codex -m <model>`). This has been verified with Codex CLI 0.169.1 and 0.171.0.
 
 When switching an existing Remote setup from a local catalog, reopening the IDE window can reconnect to the same long-running app-server, which retains its startup model catalog. Configuration hot reload does not replace that catalog. After current tasks finish, run `codex app-server daemon restart` on the remote host, then reconnect the IDE. Restarting the shared daemon interrupts its running tasks.
 

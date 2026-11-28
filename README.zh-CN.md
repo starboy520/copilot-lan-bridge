@@ -6,6 +6,7 @@
 
 - OpenAI `GET /v1/models`
 - OpenAI `POST /v1/responses`
+- Codex 原生模型发现 `GET /v1/codex/models`
 - 原生 Responses 透传，以及 Gemini 等 Chat Completions 模型的协议转换
 - 普通响应和 SSE 流式输出，文字、图片输入以及函数和 custom 工具调用
 - OpenCode `github-copilot` OAuth 凭据
@@ -168,7 +169,7 @@ New-NetFirewallRule -DisplayName "Copilot LAN Bridge" -Direction Inbound -Action
 Invoke-RestMethod http://192.168.1.20:18787/health
 ```
 
-`/health` 无需密钥；`/v1/models` 和 `/v1/responses` 必须携带 Bridge API Key。
+`/health` 无需密钥；`/v1/models`、`/v1/codex/models` 和 `/v1/responses` 必须携带 Bridge API Key。
 
 ## 客户端 Codex 配置
 
@@ -180,6 +181,7 @@ model_provider = "copilot_lan"
 [model_providers.copilot_lan]
 name = "Copilot LAN Bridge"
 base_url = "http://192.168.1.20:18787/v1"
+model_catalog_url = "http://192.168.1.20:18787/v1/codex/models"
 env_key = "COPILOT_BRIDGE_API_KEY"
 wire_api = "responses"
 ```
@@ -212,11 +214,12 @@ model_provider = "copilot_lan"
 [model_providers.copilot_lan]
 name = "Copilot LAN Bridge"
 base_url = "http://127.0.0.1:18787/v1"
+model_catalog_url = "http://127.0.0.1:18787/v1/codex/models"
 wire_api = "responses"
 
 [model_providers.copilot_lan.auth]
 command = "/usr/bin/cat"
-args = ["/home/qichengjie/.config/copilot-lan-bridge/api-key"]
+args = ["/home/your-user/.config/copilot-lan-bridge/api-key"]
 ```
 
 Windows 客户端可以使用：
@@ -239,6 +242,7 @@ args = ["/d", "/c", "type", 'C:\Users\your-user\.config\copilot-lan-bridge\api-k
 ```powershell
 $headers = @{ Authorization = "Bearer $env:COPILOT_BRIDGE_API_KEY" }
 Invoke-RestMethod -Headers $headers http://192.168.1.20:18787/v1/models
+Invoke-RestMethod -Headers $headers http://192.168.1.20:18787/v1/codex/models
 ```
 
 ### 从接口自动发现 Codex 模型（推荐）
@@ -253,7 +257,7 @@ model_catalog_url = "http://192.168.1.20:18787/v1/codex/models"
 wire_api = "responses"
 ```
 
-删除顶层已有的 `model_catalog_json` 配置并重启 Codex。该接口和其他 Bridge 接口使用同一个 API Key，客户端不需要导出命令、启动脚本或定时任务。Codex 获取目录时会发现新模型；已打开的菜单何时刷新取决于 Codex 自己的刷新与缓存行为。已使用 Codex CLI 0.169.1 验证。
+删除顶层已有的 `model_catalog_json` 配置并重启 Codex。该接口和其他 Bridge 接口使用同一个 API Key，客户端不需要导出命令、启动脚本或定时任务。Codex 获取目录时会发现新模型；已打开的菜单何时刷新取决于 Codex 自己的刷新与缓存行为，IDE 窗口如未显示新模型可执行一次 `Developer: Reload Window`，或直接在终端用 `codex -m <model>` 指定模型。已使用 Codex CLI 0.169.1 / 0.171.0 验证。
 
 已有 Remote 环境从本地目录切换到接口时，重新打开 IDE 窗口可能仍会连接同一个常驻 app-server，它会保留启动时的模型目录；配置热加载也不会替换该目录。请在现有任务结束后，在远端主机执行 `codex app-server daemon restart`，再重新连接 IDE。重启共享后台会中断其正在执行的任务。
 
@@ -288,7 +292,7 @@ ssh -p 22 -N \
 	user@example.com
 ```
 
-此时 Codex 使用 `base_url = "http://127.0.0.1:18787/v1"`，无需把 18787 端口直接暴露到公网。
+此时 Codex 使用 `base_url = "http://127.0.0.1:18787/v1"` 和 `model_catalog_url = "http://127.0.0.1:18787/v1/codex/models"`，无需把 18787 端口直接暴露到公网。
 
 ## 在其他机器复用登录
 
