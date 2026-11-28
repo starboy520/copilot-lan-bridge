@@ -20,6 +20,7 @@ class ConversionError(ValueError):
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _ITEM_METADATA = {"id", "status"}
 _HOSTED_SEARCH_TYPES = ("web_search", "web_search_preview")
+_TOOL_IMAGE_NOTICE = "Image output from this tool call is attached in the following user message."
 _HOSTED_SEARCH_NOTICE = "Hosted web search is unavailable through this bridge; do not claim to have searched the web."
 _VERBOSITY_INSTRUCTIONS = {
     "low": "Keep responses concise.",
@@ -166,12 +167,25 @@ def _chat_tools(body: dict[str, Any]) -> list[dict[str, Any]]:
     return converted
 
 
-def _content(value: Any, role: str) -> str | list[dict[str, Any]]:
+def _image_part(part: dict[str, Any]) -> dict[str, Any]:
+    _check_fields(part, {"type", "image_url", "detail", "file_id"}, "image content")
+    if part.get("file_id") is not None:
+        raise ConversionError("Image file_id cannot be translated; provide an image_url or data URL.")
+    image: dict[str, Any] = {"url": _string(part.get("image_url"), "Image URL", empty=False)}
+    if part.get("detail") is not None:
+        if part["detail"] not in ("auto", "low", "high"):
+            raise ConversionError("Image detail must be 'auto', 'low', or 'high'.")
+        image["detail"] = part["detail"]
+    return {"type": "image_url", "image_url": image}
+
+
+def _content(value: Any, role: str) -> tuple[str | list[dict[str, Any]], list[dict[str, Any]]]:
     if isinstance(value, str):
-        return value
+        return value, []
     if not isinstance(value, list):
         raise ConversionError("Message content must be a string or content list.")
     parts: list[dict[str, Any]] = []
+    deferred_images: list[dict[str, Any]] = []
     for part in value:
         if not isinstance(part, dict):
             raise ConversionError("Each message content part must be an object.")
@@ -180,20 +194,18 @@ def _content(value: Any, role: str) -> str | list[dict[str, Any]]:
             _check_fields(part, {"type", "text", "annotations", "logprobs"}, "text content")
             parts.append({"type": "text", "text": _string(part.get("text"), "Content text")})
         elif kind == "input_image":
-            _check_fields(part, {"type", "image_url", "detail", "file_id"}, "image content")
-            if role != "user":
+            image_part = _image_part(part)
+            if role == "user":
+                parts.append(image_part)
+            elif role == "tool":
+                deferred_images.append(image_part)
+            else:
                 raise ConversionError("Chat Completions only supports input images in user messages.")
-            if part.get("file_id") is not None:
-                raise ConversionError("Image file_id cannot be translated; provide an image_url or data URL.")
-            image: dict[str, Any] = {"url": _string(part.get("image_url"), "Image URL", empty=False)}
-            if part.get("detail") is not None:
-                if part["detail"] not in ("auto", "low", "high"):
-                    raise ConversionError("Image detail must be 'auto', 'low', or 'high'.")
-                image["detail"] = part["detail"]
-            parts.append({"type": "image_url", "image_url": image})
         else:
             raise ConversionError(f"Unsupported input content type '{kind}' for Chat Completions.")
-    return parts
+    if role == "tool" and deferred_images:
+        parts.append({"type": "text", "text": _TOOL_IMAGE_NOTICE})
+    return parts, deferred_images
 
 
 def _call(messages: list[dict[str, Any]], item: dict[str, Any], *, custom: bool) -> None:
@@ -212,6 +224,17 @@ def _call(messages: list[dict[str, Any]], item: dict[str, Any], *, custom: bool)
     if not messages or messages[-1]["role"] != "assistant":
         messages.append({"role": "assistant", "content": None, "tool_calls": []})
     messages[-1].setdefault("tool_calls", []).append(tool_call)
+
+
+def _flush_tool_images(messages: list[dict[str, Any]], pending: list[tuple[str, list[dict[str, Any]]]]) -> None:
+    if not pending:
+        return
+    parts: list[dict[str, Any]] = []
+    for call_id, images in pending:
+        parts.append({"type": "text", "text": f"Image output from tool call {call_id}:"})
+        parts.extend(images)
+    messages.append({"role": "user", "content": parts})
+    pending.clear()
 
 
 def _messages(body: dict[str, Any]) -> list[dict[str, Any]]:
@@ -234,6 +257,7 @@ def _messages(body: dict[str, Any]) -> list[dict[str, Any]]:
         return messages
     if not isinstance(input_value, list):
         raise ConversionError("input must be a string or a list of Responses items.")
+    pending_tool_images: list[tuple[str, list[dict[str, Any]]]] = []
     for item in input_value:
         if not isinstance(item, dict):
             raise ConversionError("Each input item must be an object.")
@@ -241,22 +265,30 @@ def _messages(body: dict[str, Any]) -> list[dict[str, Any]]:
         if kind == "reasoning":
             continue  # Opaque reasoning state cannot be consumed by Chat Completions.
         if kind == "message":
+            _flush_tool_images(messages, pending_tool_images)
             _check_fields(item, _ITEM_METADATA | {"type", "role", "content", "phase"}, "message")
             role = item.get("role")
             if role not in ("system", "developer", "user", "assistant"):
                 raise ConversionError(f"Unsupported message role '{role}'.")
-            messages.append({"role": "system" if role == "developer" else role, "content": _content(item.get("content"), role)})
+            content, _ = _content(item.get("content"), role)
+            messages.append({"role": "system" if role == "developer" else role, "content": content})
         elif kind in ("function_call", "custom_tool_call"):
+            _flush_tool_images(messages, pending_tool_images)
             _call(messages, item, custom=kind == "custom_tool_call")
         elif kind in ("function_call_output", "custom_tool_call_output"):
             _check_fields(item, _ITEM_METADATA | {"type", "call_id", "output"}, kind)
+            call_id = _string(item.get("call_id"), "Tool output call_id", empty=False)
+            content, deferred_images = _content(item.get("output"), "tool")
             messages.append({
                 "role": "tool",
-                "tool_call_id": _string(item.get("call_id"), "Tool output call_id", empty=False),
-                "content": _content(item.get("output"), "tool"),
+                "tool_call_id": call_id,
+                "content": content,
             })
+            if deferred_images:
+                pending_tool_images.append((call_id, deferred_images))
         else:
             raise ConversionError(f"Unsupported input item type '{kind}' for Chat Completions.")
+    _flush_tool_images(messages, pending_tool_images)
     return messages
 
 

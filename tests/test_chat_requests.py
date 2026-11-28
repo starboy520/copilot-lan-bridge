@@ -203,6 +203,76 @@ class ChatRequestTests(unittest.TestCase):
         self.assertEqual(custom_tool_names(body), {"apply_patch"})
         self.assertEqual(converted["tool_choice"], {"type": "function", "function": {"name": "apply_patch"}})
 
+    def test_tool_output_images_are_attached_in_followup_user_message(self) -> None:
+        body = {
+            "model": "gemini-test",
+            "tools": [
+                {"type": "function", "name": "view_image", "parameters": {"type": "object"}},
+                {"type": "custom", "name": "render", "format": {"type": "text"}},
+            ],
+            "input": [
+                {"role": "user", "content": "Inspect both images."},
+                {"type": "function_call", "call_id": "call_1", "name": "view_image", "arguments": '{"path":"a.png"}'},
+                {"type": "custom_tool_call", "call_id": "call_2", "name": "render", "input": "b.png"},
+                {"type": "function_call_output", "call_id": "call_1", "output": [
+                    {"type": "input_text", "text": "Loaded a.png."},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAAA", "detail": "high"},
+                ]},
+                {"type": "custom_tool_call_output", "call_id": "call_2", "output": [
+                    {"type": "input_image", "image_url": "https://example.com/b.png"},
+                ]},
+                {"role": "user", "content": "Summarize them."},
+            ],
+        }
+        original = copy.deepcopy(body)
+        converted = responses_to_chat(body)
+        self.assertEqual(body, original)
+        notice = "Image output from this tool call is attached in the following user message."
+        self.assertEqual(converted["messages"], [
+            {"role": "user", "content": "Inspect both images."},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "view_image", "arguments": '{"path":"a.png"}'}},
+                {"id": "call_2", "type": "function", "function": {"name": "render", "arguments": '{"input": "b.png"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_1", "content": [
+                {"type": "text", "text": "Loaded a.png."},
+                {"type": "text", "text": notice},
+            ]},
+            {"role": "tool", "tool_call_id": "call_2", "content": [
+                {"type": "text", "text": notice},
+            ]},
+            {"role": "user", "content": [
+                {"type": "text", "text": "Image output from tool call call_1:"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "detail": "high"}},
+                {"type": "text", "text": "Image output from tool call call_2:"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/b.png"}},
+            ]},
+            {"role": "user", "content": "Summarize them."},
+        ])
+
+    def test_trailing_tool_output_image_is_flushed_at_end_of_messages(self) -> None:
+        converted = responses_to_chat({
+            "model": "gemini-test",
+            "input": [
+                {"type": "function_call", "call_id": "call_1", "name": "view_image", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_1", "output": [
+                    {"type": "input_image", "image_url": "data:image/png;base64,BBBB"},
+                ]},
+            ],
+        })
+        self.assertEqual(converted["messages"][1], {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": [{"type": "text", "text": "Image output from this tool call is attached in the following user message."}],
+        })
+        self.assertEqual(converted["messages"][2], {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Image output from tool call call_1:"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}},
+            ],
+        })
+
     def test_namespaced_tools_history_and_choices_have_reversible_names(self) -> None:
         body = {
             "model": "gemini-test",
@@ -248,7 +318,10 @@ class ChatRequestTests(unittest.TestCase):
             ({"input": [{"type": "item_reference", "id": "msg_1"}]}, "item_reference"),
             ({"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "file_1"}]}]}, "input_file"),
             ({"input": [{"role": "user", "content": [{"type": "input_image", "file_id": "file_1"}]}]}, "file_id"),
-            ({"input": [{"type": "function_call_output", "call_id": "c", "output": [{"type": "input_image", "image_url": "https://example.com/image.png"}]}]}, "user messages"),
+            ({"input": [{"type": "function_call_output", "call_id": "c", "output": [{"type": "input_image", "file_id": "file_1"}]}]}, "file_id"),
+            ({"input": [{"role": "assistant", "content": [{"type": "input_image", "image_url": "https://example.com/image.png"}]}]}, "user messages"),
+            ({"input": [{"role": "system", "content": [{"type": "input_image", "image_url": "https://example.com/image.png"}]}]}, "user messages"),
+            ({"input": [{"role": "developer", "content": [{"type": "input_image", "image_url": "https://example.com/image.png"}]}]}, "user messages"),
             ({"tools": [{"type": "file_search"}]}, "file_search"),
             ({"tools": [{"type": "function", "name": "f", "future_field": True}]}, "future_field"),
             ({"input": [{"role": "user", "content": "Hi", "unknown": "content"}]}, "unknown"),
