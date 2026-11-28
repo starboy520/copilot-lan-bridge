@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import io
 import json
@@ -12,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from copilot_lan_bridge.codex_catalog import CatalogError, build_catalog, main
+from copilot_lan_bridge.codex_catalog import CatalogBuilder, CatalogError, build_catalog, main
 
 
 def bundled_catalog() -> dict:
@@ -133,6 +134,28 @@ class CatalogTests(unittest.TestCase):
             build_catalog([{"id": "gemini", "supported_endpoints": ["/chat/completions"]}], {"models": [bundled_catalog()["models"][0]]})
         with self.assertRaisesRegex(CatalogError, "available"):
             build_catalog([], bundled_catalog())
+
+
+class CatalogBuilderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_concurrent_builds_share_metadata_but_new_models_are_discovered(self) -> None:
+        builder = CatalogBuilder()
+        models = [{"id": "gemini-test", "supported_endpoints": ["/chat/completions"]}]
+        with patch("copilot_lan_bridge.codex_catalog._load_bundled_catalog", return_value=bundled_catalog()) as load:
+            first, second = await asyncio.gather(builder.build(models), builder.build(models))
+            self.assertEqual(first, second)
+            models.append({"id": "new-model", "supported_endpoints": ["/responses"]})
+            refreshed = await builder.build(models)
+        load.assert_called_once_with()
+        self.assertEqual([model["slug"] for model in refreshed["models"]], ["gemini-test", "new-model"])
+
+    async def test_metadata_load_failure_can_be_retried(self) -> None:
+        builder = CatalogBuilder()
+        models = [{"id": "gemini-test", "supported_endpoints": ["/chat/completions"]}]
+        with patch("copilot_lan_bridge.codex_catalog._load_bundled_catalog", side_effect=[CatalogError("Unavailable"), bundled_catalog()]):
+            with self.assertRaises(CatalogError):
+                await builder.build(models)
+            result = await builder.build(models)
+        self.assertEqual(result["models"][0]["slug"], "gemini-test")
 
 
 class CatalogCLITests(unittest.TestCase):

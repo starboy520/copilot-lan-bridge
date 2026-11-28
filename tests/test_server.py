@@ -4,10 +4,12 @@ import io
 import unittest
 from pathlib import Path
 from typing import Any, AsyncIterator
+from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
 from copilot_lan_bridge.config import Settings
+from copilot_lan_bridge.codex_catalog import CatalogError
 from copilot_lan_bridge.server import create_app
 
 
@@ -116,6 +118,23 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             await response.read(),
             b'event: response.output_text.delta\ndata: {"delta":"hello"}\n\n',
         )
+
+    async def test_codex_catalog_uses_bridge_auth_and_preserves_native_metadata(self) -> None:
+        native = {"slug": "gpt-test", "visibility": "list", "tool_mode": "code_mode_only"}
+        with patch("copilot_lan_bridge.codex_catalog._load_bundled_catalog", return_value={"models": [native]}) as load:
+            unauthorized = await self.client.get("/v1/codex/models")
+            self.assertEqual(unauthorized.status, 401)
+            load.assert_not_called()
+            response = await self.client.get("/v1/codex/models?client_version=0.169.1", headers=self.authorization())
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"models": [native]})
+        self.assertEqual(response.headers["Cache-Control"], "no-cache")
+
+    async def test_codex_catalog_returns_a_useful_error_when_metadata_is_unavailable(self) -> None:
+        with patch("copilot_lan_bridge.codex_catalog._load_bundled_catalog", side_effect=CatalogError("Codex CLI was not found on PATH.")):
+            response = await self.client.get("/v1/codex/models", headers=self.authorization())
+        self.assertEqual(response.status, 502)
+        self.assertEqual(await response.json(), {"error": {"message": "Codex CLI was not found on PATH."}})
 
     async def test_responses_accept_twelve_mib_payload_above_previous_limit(self) -> None:
         input_length = 12 * 1024**2

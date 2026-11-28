@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import subprocess
@@ -166,6 +167,21 @@ def _load_bundled_catalog() -> dict[str, Any]:
     if not isinstance(catalog, dict):
         raise CatalogError("The bundled Codex catalog must be a JSON object.")
     return catalog
+
+
+class CatalogBuilder:
+    """Reuse bundled metadata while discovering available models on each call."""
+
+    def __init__(self) -> None:
+        self._bundled: dict[str, Any] | None = None
+        self._lock = asyncio.Lock()
+
+    async def build(self, models: list[dict[str, Any]]) -> dict[str, Any]:
+        if self._bundled is None:
+            async with self._lock:
+                if self._bundled is None:
+                    self._bundled = await asyncio.to_thread(_load_bundled_catalog)
+        return build_catalog(models, self._bundled)
 
 
 def _load_bridge_models(base_url: str, api_key_file: Path) -> list[dict[str, Any]]:

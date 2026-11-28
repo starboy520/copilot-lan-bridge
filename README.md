@@ -3,6 +3,7 @@
 Cross-platform Python gateway that lets Codex clients use GitHub Copilot models through an OpenAI Responses-compatible API.
 
 - OpenAI-compatible `GET /v1/models` and `POST /v1/responses`
+- Native Codex model discovery through `GET /v1/codex/models`
 - Native Responses passthrough and Chat Completions adaptation, including Gemini
 - Streaming SSE, text/image inputs, function calls, and custom tools
 - OpenCode GitHub Copilot OAuth credentials
@@ -13,7 +14,23 @@ Clients continue to use `/v1/responses`. The bridge prefers native `/responses` 
 
 The HTTP request body limit is 100 MiB (approximately 104.9 MB), allowing requests larger than aiohttp's default 1 MiB. Requests over the limit receive HTTP 413 before any upstream model request.
 
-Codex's model menu uses its own catalog; updating `/v1/models` does not automatically update that menu. On the Codex client, use the Python environment where this package is installed and ensure Codex CLI is on `PATH`:
+Recent Codex versions can fetch their model catalog directly from the bridge. Add `model_catalog_url` to your existing provider table, keeping its authentication settings:
+
+```toml
+[model_providers.copilot_lan]
+name = "Copilot LAN Bridge"
+base_url = "http://192.168.1.20:18787/v1"
+model_catalog_url = "http://192.168.1.20:18787/v1/codex/models"
+wire_api = "responses"
+```
+
+Remove any top-level `model_catalog_json` override and restart Codex. The URL uses the same Bridge API key as other endpoints. No export command, shell hook, or timer is needed on clients. New models are discovered when Codex fetches the catalog; an already-open menu is subject to Codex's own refresh and caching behavior. This has been verified with Codex CLI 0.169.1.
+
+When switching an existing Remote setup from a local catalog, reopening the IDE window can reconnect to the same long-running app-server, which retains its startup model catalog. Configuration hot reload does not replace that catalog. After current tasks finish, run `codex app-server daemon restart` on the remote host, then reconnect the IDE. Restarting the shared daemon interrupts its running tasks.
+
+The **bridge host** needs a Codex CLI on its service's `PATH` that supports `codex debug models --bundled`. The bridge loads bundled capability metadata once per process, then builds each catalog from the current upstream model list (cached for 30 seconds). Bundled metadata is a template, not a model allowlist. Restart the bridge after upgrading its Codex CLI to reload metadata.
+
+For older clients without `model_catalog_url`, manual export remains available. On the client, use the Python environment where this package is installed and ensure Codex CLI is on `PATH`:
 
 ```bash
 python -m copilot_lan_bridge.codex_catalog \
@@ -22,7 +39,7 @@ python -m copilot_lan_bridge.codex_catalog \
   --output ~/.codex/copilot-models.json
 ```
 
-Set `model_catalog_json = "/home/your-user/.codex/copilot-models.json"` at the top level of `~/.codex/config.toml`, before any table headers, using the output file's absolute path. Restart Codex. After updating a remote bridge, run the export again on each client and restart Codex to refresh its menu.
+For this legacy method, set `model_catalog_json = "/home/your-user/.codex/copilot-models.json"` at the top level of `~/.codex/config.toml`, before any table headers, using the output file's absolute path. Restart Codex. Re-export and restart to refresh a manually exported menu.
 
 [完整中文安装与部署文档](README.zh-CN.md)
 

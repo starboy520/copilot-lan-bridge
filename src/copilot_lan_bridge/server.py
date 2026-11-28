@@ -9,6 +9,7 @@ from aiohttp import ClientError, ClientResponse, ClientSession, ClientTimeout, w
 
 from .chat_requests import ConversionError, responses_to_chat
 from .chat_responses import response_from_chat, stream_from_chat
+from .codex_catalog import CatalogBuilder, CatalogError
 from .config import Settings
 from .credentials import CopilotCredential, CredentialError, load_copilot_credential
 from .models import is_available, supports_responses, visible_models
@@ -107,6 +108,7 @@ class CopilotGateway:
 
 SETTINGS_KEY = web.AppKey("settings", Settings)
 GATEWAY_KEY = web.AppKey("gateway", CopilotGateway)
+CATALOG_KEY = web.AppKey("codex_catalog", CatalogBuilder)
 
 
 @web.middleware
@@ -132,6 +134,15 @@ async def list_models(request: web.Request) -> web.Response:
         models = visible_models(await gateway.models())
         return web.json_response({"object": "list", "data": models, "models": models})
     except (CredentialError, ClientError) as error:
+        return web.json_response({"error": {"message": str(error)}}, status=502)
+
+
+async def list_codex_models(request: web.Request) -> web.Response:
+    try:
+        models = await request.app[GATEWAY_KEY].models()
+        catalog = await request.app[CATALOG_KEY].build(models)
+        return web.json_response(catalog, headers={"Cache-Control": "no-cache"})
+    except (CatalogError, CredentialError, ClientError) as error:
         return web.json_response({"error": {"message": str(error)}}, status=502)
 
 
@@ -230,8 +241,10 @@ def create_app(settings: Settings, gateway: CopilotGateway | None = None) -> web
     selected_gateway = gateway or CopilotGateway(settings)
     app[SETTINGS_KEY] = settings
     app[GATEWAY_KEY] = selected_gateway
+    app[CATALOG_KEY] = CatalogBuilder()
     app.router.add_get("/health", health)
     app.router.add_get("/v1/models", list_models)
+    app.router.add_get("/v1/codex/models", list_codex_models)
     app.router.add_post("/v1/responses", create_response)
     app.on_startup.append(lambda _: selected_gateway.start())
     app.on_cleanup.append(lambda _: selected_gateway.close())

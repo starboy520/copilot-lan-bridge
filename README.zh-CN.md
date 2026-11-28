@@ -241,9 +241,27 @@ $headers = @{ Authorization = "Bearer $env:COPILOT_BRIDGE_API_KEY" }
 Invoke-RestMethod -Headers $headers http://192.168.1.20:18787/v1/models
 ```
 
-### 同步 Codex 模型菜单
+### 从接口自动发现 Codex 模型（推荐）
 
-Codex 模型菜单使用独立的 catalog 文件；`/v1/models` 返回新模型，不代表菜单会自动更新。在 Codex 客户端上，使用已安装本项目的 Python 环境，并确保 `codex` 命令在 `PATH` 中，运行：
+较新的 Codex 支持通过 `model_catalog_url` 直接获取原生模型目录。在已有的 provider 表中添加该配置，保留现有鉴权设置：
+
+```toml
+[model_providers.copilot_lan]
+name = "Copilot LAN Bridge"
+base_url = "http://192.168.1.20:18787/v1"
+model_catalog_url = "http://192.168.1.20:18787/v1/codex/models"
+wire_api = "responses"
+```
+
+删除顶层已有的 `model_catalog_json` 配置并重启 Codex。该接口和其他 Bridge 接口使用同一个 API Key，客户端不需要导出命令、启动脚本或定时任务。Codex 获取目录时会发现新模型；已打开的菜单何时刷新取决于 Codex 自己的刷新与缓存行为。已使用 Codex CLI 0.169.1 验证。
+
+已有 Remote 环境从本地目录切换到接口时，重新打开 IDE 窗口可能仍会连接同一个常驻 app-server，它会保留启动时的模型目录；配置热加载也不会替换该目录。请在现有任务结束后，在远端主机执行 `codex app-server daemon restart`，再重新连接 IDE。重启共享后台会中断其正在执行的任务。
+
+**Bridge 服务端**需要在其运行环境的 `PATH` 中安装支持 `codex debug models --bundled` 的 Codex CLI。Bridge 每个进程只加载一次内置能力元数据，再根据当前上游模型列表生成目录；上游列表缓存 30 秒。内置元数据只作为能力模板，不限制可用模型名单。升级服务端 Codex 后，重启 Bridge 即可重新加载元数据。
+
+### 为旧版 Codex 手工导出模型目录
+
+不支持 `model_catalog_url` 的旧版客户端仍可使用导出命令。在客户端上，使用已安装本项目的 Python 环境，并确保 `codex` 命令在 `PATH` 中，运行：
 
 ```bash
 python -m copilot_lan_bridge.codex_catalog \
