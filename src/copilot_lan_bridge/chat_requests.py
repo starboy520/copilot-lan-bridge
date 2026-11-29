@@ -8,6 +8,7 @@ Inputs and tool types that would lose conversation content are rejected instead.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 from typing import Any
@@ -58,7 +59,12 @@ def _tool_name(name: Any, namespace: Any = None) -> str:
         raise ConversionError("Tool namespaces must contain 1–64 letters, digits, underscores, or hyphens.")
     encoded = f"{namespace}__{name}"
     if len(encoded) > 64:
-        raise ConversionError(f"Namespaced tool name '{encoded}' exceeds the Chat Completions 64-character limit.")
+        # Use the original components, not their ambiguous flattened spelling.
+        # The same alias must be used in definitions, history and tool_choice,
+        # independently of tool order and without persisting request state.
+        identity = json.dumps([namespace, name], separators=(",", ":"))
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
+        return f"{name[:30]}__{digest}"
     return encoded
 
 
