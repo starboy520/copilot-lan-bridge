@@ -477,6 +477,69 @@ class ChatServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(event["type"] == "response.completed" for event in events))
         self.assertTrue(any(event["type"] in {"error", "response.failed"} for event in events))
 
+    async def test_whitespace_only_stop_fails_for_stream_and_json(self) -> None:
+        for content in (None, "", "\n", " \n\t "):
+            with self.subTest(stream=True, content=content):
+                chunks = [chat_chunk({"content": content})] if content is not None else []
+                chunks.extend([chat_chunk({}, "stop"), "[DONE]"])
+                self.gateway.chat_responses = [FakeResponse(
+                    data=sse_bytes(*chunks), content_type="text/event-stream",
+                )]
+                response = await self.post(stream=True)
+                self.assertEqual(response.status, 200)
+                events = response_events(await response.read())
+                self.assertEqual(events[-1]["type"], "response.failed")
+                self.assertFalse(any(event["type"] == "response.output_item.added" for event in events))
+                self.assertFalse(any(event["type"] == "response.completed" for event in events))
+
+            with self.subTest(stream=False, content=content):
+                self.gateway.chat_responses = [FakeResponse(chat_completion(content, finish_reason="stop"))]
+                response = await self.post(stream=False)
+                self.assertEqual(response.status, 502)
+                document = await response.json()
+                self.assertIn("visible text", document["error"]["message"])
+
+    async def test_leading_whitespace_before_text_is_preserved_and_top_level_reasoning_tokens_mapped(self) -> None:
+        data = sse_bytes(
+            chat_chunk({"role": "assistant", "content": "\n"}),
+            chat_chunk({"content": "hello"}),
+            chat_chunk({}, "stop"),
+            {"choices": [], "usage": {
+                "prompt_tokens": 10, "completion_tokens": 25, "total_tokens": 35, "reasoning_tokens": 20,
+            }},
+            "[DONE]",
+        )
+        self.gateway.chat_responses = [FakeResponse(data=data, content_type="text/event-stream")]
+        response = await self.post(stream=True)
+        self.assertEqual(response.status, 200)
+        events = response_events(await response.read())
+        self.assertEqual(events[-1]["type"], "response.completed")
+        self.assertEqual(
+            "".join(event["delta"] for event in events if event["type"] == "response.output_text.delta"),
+            "\nhello",
+        )
+        completed = events[-1]["response"]
+        self.assertEqual(completed["usage"]["output_tokens_details"]["reasoning_tokens"], 20)
+
+    async def test_whitespace_content_with_tool_calls_still_completes(self) -> None:
+        data = sse_bytes(
+            chat_chunk({"content": "\n"}),
+            chat_chunk({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": {
+                "name": "run_command", "arguments": '{"command":"pwd"}',
+            }}]}),
+            chat_chunk({}, "stop"),
+            "[DONE]",
+        )
+        self.gateway.chat_responses = [FakeResponse(data=data, content_type="text/event-stream")]
+        response = await self.post(stream=True, tools=[{
+            "type": "function", "name": "run_command", "parameters": {"type": "object"},
+        }])
+        self.assertEqual(response.status, 200)
+        events = response_events(await response.read())
+        self.assertEqual(events[-1]["type"], "response.completed")
+        output = events[-1]["response"]["output"]
+        self.assertEqual([item["type"] for item in output], ["function_call"])
+
     async def test_disabled_model_cannot_be_requested_directly(self) -> None:
         response = await self.post(model="disabled-test")
         self.assertGreaterEqual(response.status, 400)

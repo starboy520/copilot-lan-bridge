@@ -19,11 +19,15 @@ def _id(prefix: str) -> str:
 def _usage(source: dict[str, Any]) -> dict[str, Any]:
     input_tokens = source.get("prompt_tokens", 0)
     output_tokens = source.get("completion_tokens", 0)
+    completion_details = source.get("completion_tokens_details") or {}
+    reasoning_tokens = completion_details.get("reasoning_tokens")
+    if reasoning_tokens is None:
+        reasoning_tokens = source.get("reasoning_tokens", 0)
     return {
         "input_tokens": input_tokens,
         "input_tokens_details": {"cached_tokens": (source.get("prompt_tokens_details") or {}).get("cached_tokens", 0)},
         "output_tokens": output_tokens,
-        "output_tokens_details": {"reasoning_tokens": (source.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)},
+        "output_tokens_details": {"reasoning_tokens": reasoning_tokens},
         "total_tokens": source.get("total_tokens", input_tokens + output_tokens),
     }
 
@@ -61,6 +65,8 @@ class ChatResponse:
         self.message_index: int | None = None
         self.tools: dict[int, dict[str, Any]] = {}
         self.finish_reason: str | None = None
+        self._pending_whitespace = ""
+        self._has_output_text = False
 
     def event(self, event_type: str, **fields: Any) -> dict[str, Any]:
         event = {"type": event_type, "sequence_number": self.sequence, **fields}
@@ -72,6 +78,13 @@ class ChatResponse:
         return [self.event("response.created", response=self.response), self.event("response.in_progress", response=self.response)]
 
     def _text(self, text: str, *, refusal: bool = False) -> list[dict[str, Any]]:
+        if not refusal and not self._has_output_text:
+            if not text.strip():
+                self._pending_whitespace += text
+                return []
+            text = self._pending_whitespace + text
+            self._pending_whitespace = ""
+            self._has_output_text = True
         events = []
         if self.message_index is None:
             self.message_index = len(self.response["output"])
@@ -173,12 +186,26 @@ class ChatResponse:
                 self.finish_reason = choice["finish_reason"]
         return events
 
+    def _has_visible_message(self) -> bool:
+        if self.message_index is None:
+            return False
+        item = self.response["output"][self.message_index]
+        for part in item["content"]:
+            value = part.get("text") if part["type"] == "output_text" else part.get("refusal")
+            if isinstance(value, str) and value.strip():
+                return True
+        return False
+
     def finish(self) -> list[dict[str, Any]]:
         if self.finish_reason is None:
             raise ConversionError("Upstream Chat Completions stream ended before a finish reason.")
         if self.finish_reason not in {"stop", "tool_calls", "function_call", "length", "content_filter"}:
             raise ConversionError(f"Upstream Chat Completions ended with {self.finish_reason!r}.")
         events = []
+        if self.finish_reason == "stop" and not self.tools and not self._has_visible_message():
+            raise ConversionError(
+                "Upstream Chat Completions stopped without any visible text or tool calls."
+            )
         incomplete = self.finish_reason in {"length", "content_filter"}
         for state in self.tools.values():
             events.extend(self._open_tool(state))
