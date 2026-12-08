@@ -50,7 +50,7 @@ class ChatRequestTests(unittest.TestCase):
                 {"type": "text", "text": "Describe this."},
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "detail": "low"}},
             ]},
-            {"role": "assistant", "content": [{"type": "text", "text": "Let me inspect it."}]},
+            {"role": "assistant", "content": "Let me inspect it."},
         ])
         self.assertEqual(converted["max_tokens"], 500)
         self.assertEqual(converted["stream_options"], {"include_usage": True})
@@ -58,6 +58,20 @@ class ChatRequestTests(unittest.TestCase):
         self.assertEqual(converted["temperature"], 0.3)
         self.assertEqual(converted["top_p"], 0.8)
         self.assertFalse(converted["parallel_tool_calls"])
+
+    def test_assistant_output_text_parts_are_flattened_to_string(self) -> None:
+        converted = responses_to_chat({
+            "model": "gemini-test",
+            "input": [
+                {"role": "user", "content": [{"type": "input_text", "text": "Question 1"}]},
+                {"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": "Part 1. "},
+                    {"type": "output_text", "text": "Part 2."},
+                ]},
+                {"role": "user", "content": [{"type": "input_text", "text": "Question 2"}]},
+            ],
+        })
+        self.assertEqual(converted["messages"][1], {"role": "assistant", "content": "Part 1. Part 2."})
 
     def test_string_input_and_nonstreaming(self) -> None:
         converted = responses_to_chat({"model": "gemini-test", "input": "Hello", "stream": False})

@@ -211,6 +211,11 @@ def _content(value: Any, role: str) -> tuple[str | list[dict[str, Any]], list[di
             raise ConversionError(f"Unsupported input content type '{kind}' for Chat Completions.")
     if role == "tool" and deferred_images:
         parts.append({"type": "text", "text": _TOOL_IMAGE_NOTICE})
+    if role == "assistant":
+        # Copilot's /chat/completions adapter for Gemini drops assistant message
+        # content when sent as a list of content parts instead of a plain string,
+        # making prior assistant replies invisible in multi-turn conversations.
+        return "".join(part["text"] for part in parts), deferred_images
     return parts, deferred_images
 
 
