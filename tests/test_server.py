@@ -149,17 +149,19 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.gateway.response_requests, 1)
         self.assertEqual(self.gateway.last_input_length, input_length)
 
-    async def test_responses_reject_payload_above_one_hundred_mib_before_calling_upstream(self) -> None:
+    async def test_responses_accept_payload_above_one_hundred_mib_without_body_size_limit(self) -> None:
+        input_length = 100 * 1024**2 + 1
         response = await self.client.post(
             "/v1/responses",
             headers={**self.authorization(), "Content-Type": "application/json"},
-            data=_json_payload(100 * 1024**2 + 1),
+            data=_json_payload(input_length),
         )
 
-        self.assertEqual(response.status, 413)
+        self.assertEqual(response.status, 200)
         await response.read()
-        self.assertEqual(self.gateway.model_requests, 0)
-        self.assertEqual(self.gateway.response_requests, 0)
+        self.assertEqual(self.gateway.model_requests, 1)
+        self.assertEqual(self.gateway.response_requests, 1)
+        self.assertEqual(self.gateway.last_input_length, input_length)
 
 
 if __name__ == "__main__":

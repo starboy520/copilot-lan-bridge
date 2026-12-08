@@ -12,7 +12,7 @@ Cross-platform Python gateway that lets Codex clients use GitHub Copilot models 
 
 Clients continue to use `/v1/responses`. The bridge prefers native `/responses` support and otherwise converts requests and replies through Copilot's `/chat/completions` endpoint. Chat adaptation requires full conversation history in `input`; `previous_response_id` and other server-side conversation state are unsupported. Custom tools are wrapped as functions with a string `input` argument. Image generation tools are omitted. Codex's default hosted web search declarations are also omitted, and the model is told that hosted search is unavailable. Explicit search tool selection, other hosted tools, and unsupported input types return an error. Models that support only Anthropic Messages remain unavailable.
 
-The HTTP request body limit is 100 MiB (approximately 104.9 MB), allowing requests larger than aiohttp's default 1 MiB. Requests over the limit receive HTTP 413 before any upstream model request.
+The bridge imposes no local HTTP request body size limit (`client_max_size=0`). Because GitHub Copilot's upstream `/chat/completions` endpoint enforces a 5 MiB request body cap, oversized adapted Chat Completions requests automatically re-encode inline base64 images (and omit the oldest historical images if still over budget) to stay within the upstream limit.
 
 Recent Codex versions can fetch their model catalog directly from the bridge. Add `model_catalog_url` to your existing provider table, keeping its authentication settings:
 

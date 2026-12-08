@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any
@@ -13,6 +14,7 @@ from .codex_catalog import CatalogBuilder, CatalogError
 from .config import Settings
 from .credentials import CopilotCredential, CredentialError, load_copilot_credential
 from .models import is_available, supports_responses, visible_models
+from .payload_fit import fit_chat_payload
 from .security import is_authorized
 
 COPILOT_API_VERSION = "2026-06-01"
@@ -99,10 +101,11 @@ class CopilotGateway:
         if self.session is None:
             raise RuntimeError("Copilot gateway has not started.")
         credential = self._credential()
+        payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return await self.session.post(
             f"{_copilot_base_url(credential)}/chat/completions",
             headers=_upstream_headers(credential, accept=accept),
-            json=body,
+            data=payload,
         )
 
 
@@ -175,6 +178,7 @@ async def create_response(request: web.Request) -> web.StreamResponse:
             upstream = await gateway.open_response(body, request.headers.get("Accept", "text/event-stream"))
         else:
             chat_body = responses_to_chat(body)
+            chat_body = await asyncio.to_thread(fit_chat_payload, chat_body)
             upstream = await gateway.open_chat_completion(
                 chat_body, "text/event-stream" if chat_body.get("stream") else "application/json"
             )
@@ -236,7 +240,7 @@ async def _adapt_chat_response(request: web.Request, upstream: ClientResponse, b
 def create_app(settings: Settings, gateway: CopilotGateway | None = None) -> web.Application:
     app = web.Application(
         middlewares=[authorization_middleware],
-        client_max_size=100 * 1024**2,
+        client_max_size=0,
     )
     selected_gateway = gateway or CopilotGateway(settings)
     app[SETTINGS_KEY] = settings

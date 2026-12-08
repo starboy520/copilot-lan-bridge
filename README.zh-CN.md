@@ -17,7 +17,7 @@
 
 Chat Completions 转换支持文字和图片消息、函数工具调用及其结果，以及 custom 工具（封装为带字符串 `input` 参数的函数）。调用时须在 `input` 中携带完整对话历史；不支持 `previous_response_id` 等依赖服务端保存历史的功能。此转换不覆盖所有 Responses 功能：`image_generation` 工具沿用现有行为被过滤。Codex 默认添加的托管网页搜索声明也会被过滤，同时明确告知模型该搜索功能不可用；强制选择搜索工具、其他托管工具和不支持的输入类型会返回错误。
 
-HTTP 请求体上限为 100 MiB（约 104.9 MB），可接收超过 aiohttp 默认 1 MiB 限制的请求。超过上限时返回 HTTP 413，不会向上游请求模型。
+网桥本身不再限制本地 HTTP 请求体大小（`client_max_size=0`）。由于 GitHub Copilot 上游 `/chat/completions` 接口存在 5 MiB 请求体上限，当通过 Chat Completions 适配转发的请求超过该大小时，网桥会自动压缩内联 base64 图片（若仍超出则优先移除最早的历史图片）以适配上游限制。
 
 ## Linux / WSL 部署
 
