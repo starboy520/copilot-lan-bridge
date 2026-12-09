@@ -23,6 +23,38 @@ class CatalogError(ValueError):
     """A catalog could not be built or loaded."""
 
 
+_REASONING_LEVEL_DESCRIPTIONS: dict[str, str] = {
+    "none": "Disable reasoning",
+    "minimal": "Minimal reasoning effort",
+    "low": "Lower reasoning effort",
+    "medium": "Moderate reasoning effort",
+    "high": "Higher reasoning effort",
+    "xhigh": "Extra high reasoning effort",
+    "max": "Maximum reasoning effort",
+    "ultra": "Maximum reasoning with automatic task delegation",
+}
+_DEFAULT_REASONING_LEVELS: tuple[str, ...] = ("low", "medium", "high")
+
+
+def _reasoning_levels(source: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
+    capabilities = source.get("capabilities")
+    supports = capabilities.get("supports") if isinstance(capabilities, dict) else None
+    raw_levels = supports.get("reasoning_effort") if isinstance(supports, dict) else None
+    efforts: list[str] = []
+    if isinstance(raw_levels, list):
+        for entry in raw_levels:
+            if not isinstance(entry, str):
+                continue
+            effort = entry.strip().lower()
+            if effort in _REASONING_LEVEL_DESCRIPTIONS and effort not in efforts:
+                efforts.append(effort)
+    if not efforts:
+        efforts = list(_DEFAULT_REASONING_LEVELS)
+    default_effort = "low" if "low" in efforts else efforts[0]
+    levels = [{"effort": effort, "description": _REASONING_LEVEL_DESCRIPTIONS[effort]} for effort in efforts]
+    return default_effort, levels
+
+
 def _positive_integer(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
@@ -61,6 +93,7 @@ def _capabilities(source: dict[str, Any]) -> tuple[int, list[str]]:
 def _adapted_model(source: dict[str, Any], template: dict[str, Any], priority: int) -> dict[str, Any]:
     model = deepcopy(template)
     context_window, modalities = _capabilities(source)
+    default_reasoning_level, supported_reasoning_levels = _reasoning_levels(source)
     display_name = source.get("name") or source.get("display_name") or source["id"]
     if not isinstance(display_name, str):
         display_name = source["id"]
@@ -81,12 +114,8 @@ def _adapted_model(source: dict[str, Any], template: dict[str, Any], priority: i
         "context_window": context_window,
         "max_context_window": context_window,
         "auto_compact_token_limit": max(1, context_window * 4 // 5),
-        "default_reasoning_level": "low",
-        "supported_reasoning_levels": [
-            {"effort": "low", "description": "Lower reasoning effort"},
-            {"effort": "medium", "description": "Moderate reasoning effort"},
-            {"effort": "high", "description": "Higher reasoning effort"},
-        ],
+        "default_reasoning_level": default_reasoning_level,
+        "supported_reasoning_levels": supported_reasoning_levels,
         "default_reasoning_summary": "none",
         "supports_reasoning_summary_parameter": False,
         "supports_reasoning_summaries": False,

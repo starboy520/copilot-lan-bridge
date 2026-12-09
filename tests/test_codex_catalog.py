@@ -116,6 +116,39 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(model["use_responses_lite"])
         self.assertEqual(model["model_messages"], {"instructions_template": "Use ordinary tools safely."})
 
+    def test_adapted_model_preserves_upstream_reasoning_levels_and_falls_back_safely(self) -> None:
+        cases = [
+            (
+                ["low", "medium", "high", "xhigh"],
+                "low",
+                ["low", "medium", "high", "xhigh"],
+            ),
+            (
+                ["none", "low", "medium", "high", "xhigh", "max", "unknown", "HIGH", 123],
+                "low",
+                ["none", "low", "medium", "high", "xhigh", "max"],
+            ),
+            (
+                ["medium", "high", "xhigh"],
+                "medium",
+                ["medium", "high", "xhigh"],
+            ),
+            (
+                ["unsupported"],
+                "low",
+                ["low", "medium", "high"],
+            ),
+        ]
+        for upstream_levels, expected_default, expected_levels in cases:
+            with self.subTest(upstream_levels=upstream_levels):
+                model = build_catalog([{
+                    "id": "gemini-4-neon",
+                    "supported_endpoints": ["/chat/completions"],
+                    "capabilities": {"supports": {"reasoning_effort": upstream_levels}},
+                }], bundled_catalog())["models"][0]
+                self.assertEqual(model["default_reasoning_level"], expected_default)
+                self.assertEqual([level["effort"] for level in model["supported_reasoning_levels"]], expected_levels)
+
     def test_context_and_modalities_fallbacks_do_not_inherit_gpt_limits(self) -> None:
         cases = [
             ({}, 32768, ["text"]),
