@@ -287,6 +287,79 @@ class ChatRequestTests(unittest.TestCase):
             ],
         })
 
+    def test_interleaved_messages_during_parallel_tool_outputs_are_deferred(self) -> None:
+        notice_text = "<image_resize_notice>resized</image_resize_notice>"
+        body = {
+            "model": "gemini-test",
+            "tools": [{"type": "function", "name": "view_image", "parameters": {"type": "object"}}],
+            "input": [
+                {"role": "user", "content": "Inspect both images."},
+                {"type": "function_call", "call_id": "call_1", "name": "view_image", "arguments": '{"path":"a.png"}'},
+                {"type": "function_call", "call_id": "call_2", "name": "view_image", "arguments": '{"path":"b.png"}'},
+                {"type": "function_call_output", "call_id": "call_1", "output": [
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+                ]},
+                {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": notice_text}]},
+                {"type": "function_call_output", "call_id": "call_2", "output": [
+                    {"type": "input_image", "image_url": "data:image/png;base64,BBBB"},
+                ]},
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Continue"}]},
+            ],
+        }
+        converted = responses_to_chat(body)
+        tool_notice = "Image output from this tool call is attached in the following user message."
+        self.assertEqual(converted["messages"], [
+            {"role": "user", "content": "Inspect both images."},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "view_image", "arguments": '{"path":"a.png"}'}},
+                {"id": "call_2", "type": "function", "function": {"name": "view_image", "arguments": '{"path":"b.png"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_1", "content": [{"type": "text", "text": tool_notice}]},
+            {"role": "tool", "tool_call_id": "call_2", "content": [{"type": "text", "text": tool_notice}]},
+            {"role": "user", "content": [
+                {"type": "text", "text": "Image output from tool call call_1:"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                {"type": "text", "text": "Image output from tool call call_2:"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}},
+            ]},
+            {"role": "system", "content": [{"type": "text", "text": notice_text}]},
+            {"role": "user", "content": [{"type": "text", "text": "Continue"}]},
+        ])
+
+    def test_interleaved_message_between_text_only_parallel_tool_outputs_is_deferred(self) -> None:
+        converted = responses_to_chat({
+            "model": "gemini-test",
+            "input": [
+                {"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{}"},
+                {"type": "function_call", "call_id": "call_2", "name": "shell", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_1", "output": "ok 1"},
+                {"type": "message", "role": "developer", "content": "notice"},
+                {"type": "function_call_output", "call_id": "call_2", "output": "ok 2"},
+            ],
+        })
+        self.assertEqual([m["role"] for m in converted["messages"]], ["assistant", "tool", "tool", "system"])
+        self.assertEqual(converted["messages"][1]["tool_call_id"], "call_1")
+        self.assertEqual(converted["messages"][2]["tool_call_id"], "call_2")
+        self.assertEqual(converted["messages"][3], {"role": "system", "content": "notice"})
+
+    def test_deferred_messages_still_flush_before_next_assistant_turn_if_batch_incomplete(self) -> None:
+        converted = responses_to_chat({
+            "model": "gemini-test",
+            "input": [
+                {"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{}"},
+                {"type": "function_call", "call_id": "call_2", "name": "shell", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_1", "output": "ok 1"},
+                {"type": "message", "role": "user", "content": "stop"},
+                {"type": "message", "role": "assistant", "content": "stopped"},
+            ],
+        })
+        self.assertEqual(
+            [m["role"] for m in converted["messages"]],
+            ["assistant", "tool", "user", "assistant"],
+        )
+        self.assertEqual(converted["messages"][2], {"role": "user", "content": "stop"})
+        self.assertEqual(converted["messages"][3], {"role": "assistant", "content": "stopped"})
+
     def test_namespaced_tools_history_and_choices_have_reversible_names(self) -> None:
         body = {
             "model": "gemini-test",

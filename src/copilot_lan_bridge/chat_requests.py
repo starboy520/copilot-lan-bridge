@@ -219,7 +219,7 @@ def _content(value: Any, role: str) -> tuple[str | list[dict[str, Any]], list[di
     return parts, deferred_images
 
 
-def _call(messages: list[dict[str, Any]], item: dict[str, Any], *, custom: bool) -> None:
+def _call(messages: list[dict[str, Any]], item: dict[str, Any], *, custom: bool) -> str:
     kind = "custom_tool_call" if custom else "function_call"
     _check_fields(item, _ITEM_METADATA | {"type", "call_id", "name", "namespace", "arguments" if not custom else "input"}, kind)
     name = _tool_name(item.get("name"), item.get("namespace"))
@@ -227,14 +227,16 @@ def _call(messages: list[dict[str, Any]], item: dict[str, Any], *, custom: bool)
         arguments = json.dumps({"input": _string(item.get("input"), "Custom tool input")}, ensure_ascii=False)
     else:
         arguments = _string(item.get("arguments"), "Function arguments")
+    call_id = _string(item.get("call_id"), "Tool call_id", empty=False)
     tool_call = {
-        "id": _string(item.get("call_id"), "Tool call_id", empty=False),
+        "id": call_id,
         "type": "function",
         "function": {"name": name, "arguments": arguments},
     }
     if not messages or messages[-1]["role"] != "assistant":
         messages.append({"role": "assistant", "content": None, "tool_calls": []})
     messages[-1].setdefault("tool_calls", []).append(tool_call)
+    return call_id
 
 
 def _flush_tool_images(messages: list[dict[str, Any]], pending: list[tuple[str, list[dict[str, Any]]]]) -> None:
@@ -246,6 +248,17 @@ def _flush_tool_images(messages: list[dict[str, Any]], pending: list[tuple[str, 
         parts.extend(images)
     messages.append({"role": "user", "content": parts})
     pending.clear()
+
+
+def _flush_tool_followup(
+    messages: list[dict[str, Any]],
+    pending_images: list[tuple[str, list[dict[str, Any]]]],
+    deferred_messages: list[dict[str, Any]],
+) -> None:
+    _flush_tool_images(messages, pending_images)
+    if deferred_messages:
+        messages.extend(deferred_messages)
+        deferred_messages.clear()
 
 
 def _messages(body: dict[str, Any]) -> list[dict[str, Any]]:
@@ -268,7 +281,9 @@ def _messages(body: dict[str, Any]) -> list[dict[str, Any]]:
         return messages
     if not isinstance(input_value, list):
         raise ConversionError("input must be a string or a list of Responses items.")
+    pending_call_ids: set[str] = set()
     pending_tool_images: list[tuple[str, list[dict[str, Any]]]] = []
+    deferred_messages: list[dict[str, Any]] = []
     for item in input_value:
         if not isinstance(item, dict):
             raise ConversionError("Each input item must be an object.")
@@ -276,16 +291,26 @@ def _messages(body: dict[str, Any]) -> list[dict[str, Any]]:
         if kind == "reasoning":
             continue  # Opaque reasoning state cannot be consumed by Chat Completions.
         if kind == "message":
-            _flush_tool_images(messages, pending_tool_images)
             _check_fields(item, _ITEM_METADATA | {"type", "role", "content", "phase"}, "message")
             role = item.get("role")
             if role not in ("system", "developer", "user", "assistant"):
                 raise ConversionError(f"Unsupported message role '{role}'.")
             content, _ = _content(item.get("content"), role)
-            messages.append({"role": "system" if role == "developer" else role, "content": content})
+            message = {"role": "system" if role == "developer" else role, "content": content}
+            if role != "assistant" and pending_call_ids:
+                # Chat Completions requires all tool results for an assistant's
+                # tool_calls to follow contiguously; hold interleaved notices
+                # (such as image_resize_notice) until the batch completes.
+                deferred_messages.append(message)
+            else:
+                _flush_tool_followup(messages, pending_tool_images, deferred_messages)
+                pending_call_ids.clear()
+                messages.append(message)
         elif kind in ("function_call", "custom_tool_call"):
-            _flush_tool_images(messages, pending_tool_images)
-            _call(messages, item, custom=kind == "custom_tool_call")
+            if not (messages and messages[-1]["role"] == "assistant"):
+                _flush_tool_followup(messages, pending_tool_images, deferred_messages)
+                pending_call_ids.clear()
+            pending_call_ids.add(_call(messages, item, custom=kind == "custom_tool_call"))
         elif kind in ("function_call_output", "custom_tool_call_output"):
             _check_fields(item, _ITEM_METADATA | {"type", "call_id", "output"}, kind)
             call_id = _string(item.get("call_id"), "Tool output call_id", empty=False)
@@ -297,9 +322,12 @@ def _messages(body: dict[str, Any]) -> list[dict[str, Any]]:
             })
             if deferred_images:
                 pending_tool_images.append((call_id, deferred_images))
+            pending_call_ids.discard(call_id)
+            if deferred_messages and not pending_call_ids:
+                _flush_tool_followup(messages, pending_tool_images, deferred_messages)
         else:
             raise ConversionError(f"Unsupported input item type '{kind}' for Chat Completions.")
-    _flush_tool_images(messages, pending_tool_images)
+    _flush_tool_followup(messages, pending_tool_images, deferred_messages)
     return messages
 
 
